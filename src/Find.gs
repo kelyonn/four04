@@ -1,0 +1,190 @@
+// ---------- finding dead links ----------
+
+/** 2 AM: read a few projects and note links that don't answer. */
+function look() {
+  var over = clock_(), seen = {}, watch = {}, note = [];
+  if (fixes_('waiting').length >= CAP.hold) { prop_('LOOKED', day_() + '|0|full'); return; }
+  rows_('Projects').forEach(function (p) { seen[p.repo.toLowerCase()] = 1; });
+  rows_('Watch').forEach(function (w) { watch[w.id] = 1; });
+  var list = candidates_(seen).slice(0, CAP.nightRepos), read = 0, links = 0;
+  for (var i = 0; i < list.length && !over(); i++) {
+    var p = list[i], n = 0, why = '';
+    try {
+      var no = refuses_(p);
+      if (no) why = no;
+      else {
+        var doc = readme_(p); if (!doc) why = 'no README';
+        else { var found = extract_(doc.text).slice(0, CAP.linksPerRepo); n = found.length; dead_(p, doc, found).forEach(function (d) { if (!watch[d.id]) { watch[d.id] = 1; put_('Watch', d); } }); }
+      }
+    } catch (e) { if (e.pause) break; why = 'could not read: ' + e.message.slice(0, 80); }
+    put_('Projects', { repo: p.full_name, looked: day_(), links: n, note: why }); read++; links += n;
+  }
+  prop_('LOOKED', day_() + '|' + read + '|' + links);
+}
+
+/** A different slice of GitHub each night, so it slowly works through everything. */
+function candidates_(seen) {
+  var kinds = ['language:python', 'language:javascript', 'language:typescript', 'language:go', 'language:rust', 'language:java', 'language:c++', 'topic:awesome', 'language:ruby', 'language:php', 'language:c', 'topic:documentation', 'language:swift', 'language:kotlin'];
+  var bands = [[300, 700], [700, 1500], [1500, 4000], [4000, 12000], [12000, 60000]];
+  var n = Number(prop_('NIGHT') || 0), out = []; prop_('NIGHT', n + 1);
+  for (var k = 0; k < 4 && out.length < CAP.nightRepos; k++) {
+    var b = bands[(n + k) % bands.length], since = day_(new Date(Date.now() - 45 * 864e5));
+    var q = kinds[(n * 3 + k) % kinds.length] + ' stars:' + b[0] + '..' + b[1] + ' pushed:>' + since + ' archived:false';
+    var r = gh_('get', '/search/repositories?per_page=60&page=' + (1 + (Math.floor(n / kinds.length) % 10)) + '&sort=updated&q=' + encodeURIComponent(q));
+    (r.json && r.json.items || []).forEach(function (p) { var id = p.full_name.toLowerCase(); if (!seen[id]) { seen[id] = 1; out.push(p); } });
+  }
+  return out;
+}
+
+/** Why a project should be left alone, or '' if it is fine to offer a fix. */
+function refuses_(p) {
+  var me = String(prop_('LOGIN') || '').toLowerCase();
+  if (p.archived || p.disabled || p.fork || p.private) return 'closed or a copy';
+  if (p.owner && p.owner.login.toLowerCase() === me) return 'yours';
+  if (p.has_pull_requests === false) return 'takes no pull requests';
+  if (p.pull_request_creation_policy === 'collaborators_only') return 'takes pull requests from its team only';
+  var t = '';
+  ['.github/CONTRIBUTING.md', 'CONTRIBUTING.md', 'docs/CONTRIBUTING.md'].some(function (f) { var r = raw_(p.full_name, f); if (r) t += '\n' + r.text; return !!r; });
+  return rules_(t);
+}
+function rules_(t) {
+  t = String(t).replace(/\s+/g, ' ');
+  if (/contributor licen[sc]e agreement|\bCLA\b|cla-assistant|easycla/i.test(t)) return 'needs a signed agreement';
+  if (/developer certificate of origin|\bDCO\b|signed-off-by|sign[- ]off (on )?(your|all|each|every)|git commit -s\b/i.test(t)) return 'needs a signed statement';
+  if (/(no|not|don'?t|never|avoid|refrain|without)[^.]{0,80}(typo|trivial|cosmetic|minor (doc|change|edit|fix)|drive-by|documentation-only)/i.test(t)) return 'turns down small fixes';
+  if (/(no|not|don'?t|never|reject|ban|close|prohibit)[^.]{0,80}(automated|bot[- ]generated|\bbots?\b|ai[- ]generated|llm|scripted)/i.test(t)) return 'turns down automated fixes';
+  if (/(automated|bot|ai[- ]generated|llm)[^.]{0,60}(not (be )?(accepted|allowed|welcome)|will be closed|rejected|banned)/i.test(t)) return 'turns down automated fixes';
+  if (/(must|need to|please|always|first)[^.]{0,60}(open|create|file|discuss)[^.]{0,30}issue[^.]{0,40}(before|first|prior)/i.test(t) || /(before|prior to)[^.]{0,60}pull request[^.]{0,60}(open|create|file)[^.]{0,20}issue/i.test(t)) return 'wants an issue first';
+  return '';
+}
+
+function raw_(repo, path, ref) {
+  var r = gh_('get', '/repos/' + repo + '/contents/' + enc_(path) + (ref ? '?ref=' + encodeURIComponent(ref) : ''));
+  if (r.code !== 200 || !r.json || !r.json.content) return null;
+  var b64 = r.json.content.replace(/\s/g, ''), bytes = Utilities.base64Decode(b64), text = Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  return { text: text, sha: r.json.sha, path: r.json.path, clean: Utilities.base64Encode(text, Utilities.Charset.UTF_8) === b64 }; // clean: writing it back changes nothing else
+}
+function readme_(p) {
+  var r = gh_('get', '/repos/' + p.full_name + '/readme');
+  if (r.code !== 200 || !/\.(md|markdown|mdown)$/i.test(r.json.path)) return null;
+  var d = raw_(p.full_name, r.json.path);
+  if (!d || !d.clean || /(auto-?generated|generated by)[^\n]{0,80}(do not edit|don't edit)|do not edit[^\n]{0,60}(directly|by hand|manually)/i.test(d.text.slice(0, 3000))) return null;
+  return d;
+}
+
+/** Every link in a Markdown text, with its line and words. Code blocks are skipped. */
+function extract_(md) {
+  var out = [], seen = {}, fence = null;
+  var add = function (raw, label, line) {
+    raw = raw.replace(/&amp;/g, '&').trim(); if (!raw || seen[raw] || /[\s<>{}$|\\^`"]/.test(raw)) return;
+    if (/^(#|mailto:|tel:|data:|ftp:|javascript:|\/\/)/i.test(raw)) return;
+    seen[raw] = 1; out.push({ raw: raw, label: (label || '').replace(/!?\[|\]|[*_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60), line: line });
+  };
+  md.split('\n').forEach(function (l, i) {
+    var f = l.match(/^\s*(```+|~~~+)/); if (f) { if (!fence) fence = f[1].slice(0, 3); else if (f[1].slice(0, 3) === fence) fence = null; return; }
+    if (fence || /^( {4}|\t)\S/.test(l) && !/^\s+([-*+]|\d+\.)\s/.test(l) && !/\]\(/.test(l)) return;
+    l = l.replace(/(`+)[^`]+\1(?!\])/g, function (s, q, at) { return /\[[^\]]*$/.test(l.slice(0, at)) ? s : ' '; });
+    var m, re = /\[((?:[^\[\]]|\[[^\[\]]*\](?:\([^()]*\))?)*)\]\(\s*<?((?:[^\s<>()]|\([^\s()]*\))+)>?(?:\s+["'(][^)]*)?\s*\)/g;
+    while ((m = re.exec(l))) { if (l[m.index - 1] !== '!') add(m[2], m[1], i + 1); var inner = m[1].match(/\]\(\s*((?:[^\s<>()]|\([^\s()]*\))+)/); if (inner && l[m.index - 1] === '!') add(inner[1], '', i + 1); }
+    if ((m = l.match(/^\s{0,3}\[([^\]^][^\]]*)\]:\s*<?(\S+?)>?(\s|$)/))) add(m[2], m[1], i + 1);
+    re = /<a\s[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([^<]*)/gi; while ((m = re.exec(l))) add(m[1], m[2], i + 1);
+    re = /<(https?:\/\/[^\s<>]+)>/g; while ((m = re.exec(l))) add(m[1], '', i + 1);
+  });
+  return out;
+}
+
+var SKIP = /^https?:\/\/(localhost|127\.|0\.0\.|10\.|192\.168\.|\[|[^\/]*\.(local|test|example|invalid|internal)\b|(www\.)?example\.(com|org|net)|img\.shields\.io|badge|(www\.)?(linkedin|twitter|x|facebook|instagram|reddit|medium|tiktok|researchgate|npmjs)\.com|t\.me|discord\.|[^\/]*slack\.com|doi\.org|(dl\.)?acm\.org|web\.archive\.org|archive\.(is|ph|today))/i;
+
+/** Which of these links are dead right now. Anything unclear (blocked, slow, server error) is not dead. */
+function dead_(p, doc, links) {
+  var out = [], base = doc.path.split('/').slice(0, -1).join('/'), tree = null, web = [], files = [];
+  links.forEach(function (l) {
+    if (/^https?:\/\//i.test(l.raw)) { if (!SKIP.test(l.raw)) web.push(l); }
+    else if (!/^[a-z][a-z0-9+.-]*:/i.test(l.raw)) { var path = join_(base, l.raw.split(/[?#]/)[0]); if (path) files.push([l, path]); }
+  });
+  if (files.length) tree = tree_(p.full_name, p.default_branch);
+  files.forEach(function (x) { if (tree.full && !tree.has[x[1]] && !tree.has[decode_(x[1])]) out.push(x[0]); });
+  status_(web.map(function (l) { return l.raw; })).forEach(function (s, i) { if (s.dead) out.push(web[i]); });
+  return out.map(function (l) {
+    return { id: hash_(p.full_name + ' ' + l.raw), repo: p.full_name, file: doc.path, line: l.line, raw: l.raw, url: /^https?:/i.test(l.raw) ? l.raw : 'https://github.com/' + p.full_name + '/blob/' + p.default_branch + '/' + join_(base, l.raw), label: l.label, stars: p.stargazers_count, days: 1, last: day_(), state: 'watching' };
+  });
+}
+function gone_(c) { return c === 404 || c === 410; }
+function decode_(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+function join_(base, rel) {
+  if (!rel) return ''; var a = rel[0] === '/' ? [] : base.split('/').filter(String), ok = true;
+  rel.split('/').forEach(function (s) { if (s === '..') { if (!a.length) ok = false; a.pop(); } else if (s && s !== '.') a.push(s); });
+  return ok ? a.join('/') : ''; // '' also covers "/" and links that climb out of the repo
+}
+function ghFile_(u) {
+  var m = u.match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(blob|tree)\/([^\/?#]+)\/([^?#]+)/i);
+  return m && { repo: m[1], kind: m[2], ref: m[3], path: m[4].replace(/\/$/, ''), hash: (u.match(/#.*/) || [''])[0] };
+}
+function tree_(repo, ref) {
+  var r = gh_('get', '/repos/' + repo + '/git/trees/' + encodeURIComponent(ref) + '?recursive=1'), has = {}, list = [];
+  if (r.code !== 200) return { full: false, has: has, list: list };
+  r.json.tree.forEach(function (t) { has[t.path] = 1; if (t.type === 'blob') list.push(t.path); });
+  return { full: !r.json.truncated, has: has, list: list };
+}
+
+/** Tries addresses in small groups. One that can't be reached at all is tried again alone. */
+function status_(urls) {
+  var out = [], opt = { muteHttpExceptions: true, followRedirects: true };
+  for (var i = 0; i < urls.length; i += 10) {
+    var part = urls.slice(i, i + 10);
+    try { UrlFetchApp.fetchAll(part.map(function (u) { return { url: clean_(u), muteHttpExceptions: true, followRedirects: true }; })).forEach(function (r) { out.push(judge_(r)); }); }
+    catch (e) { part.forEach(function (u) { try { out.push(judge_(UrlFetchApp.fetch(clean_(u), opt))); } catch (x) { out.push({ code: 0, dead: /dns error/i.test(x.message), text: '' }); } }); }
+  }
+  return out;
+}
+function clean_(u) { return encodeURI(u.split('#')[0]).replace(/%25([0-9a-f]{2})/gi, '%$1'); } // encodes what needs it, never twice
+function judge_(r) { var c = r.getResponseCode(); return { code: c, dead: gone_(c), ok: c === 200, text: c === 200 ? r.getContentText().slice(0, 400000) : '' }; }
+
+/** 4 AM: try yesterday's dead links again, and work out new addresses for the ones that stay dead. */
+function chase() {
+  var over = clock_(), today = day_();
+  try { follow_(over); recheck_(over); } catch (e) { if (e.pause) return; console.log('chase: ' + e.message); }
+  var list = rows_('Watch').filter(function (w) { return w.state === 'watching' && w.last !== today; }).slice(0, 150);
+  for (var i = 0; i < list.length && !over(); i++) {
+    var w = list[i];
+    try {
+      var still = isDead_(w);
+      if (!still) w.state = 'answers again';
+      else if ((w.days = Number(w.days) + 1) >= CAP.days) {
+        if (fixes_('waiting').length >= CAP.hold) { w.days = CAP.days - 1; w.last = today; put_('Watch', w); break; }
+        w.state = solve_(w);
+      }
+      w.last = today; put_('Watch', w);
+    } catch (e) { if (e.pause) return; w.last = today; put_('Watch', w); console.log(w.url + ': ' + e.message); }
+  }
+  sendApproved();
+}
+function isDead_(w) {
+  if (/^https?:/i.test(w.raw)) return status_([w.url || w.old])[0].dead;
+  var g = ghFile_(w.url || w.old);
+  return gone_(gh_('get', '/repos/' + g.repo + '/contents/' + enc_(decode_(g.path)) + '?ref=' + encodeURIComponent(g.ref)).code);
+}
+
+/** Turns a dead link into a waiting fix, or says why not. One fix per project, ever. */
+function solve_(w) {
+  if (rows_('Fixes').some(function (f) { return f.repo.toLowerCase() === w.repo.toLowerCase(); })) return 'project already has a fix';
+  var a = findNew_(w); if (!a) return 'no sure address';
+  var open = gh_('get', '/search/issues?per_page=5&q=' + encodeURIComponent('repo:' + w.repo + ' is:open "' + w.url.replace(/^https?:\/\//, '').split('#')[0].slice(0, 120) + '"'));
+  if (open.json && open.json.total_count) return 'someone is already on it';
+  var p = gh_('get', '/repos/' + w.repo).json, no = p ? refuses_(p) : 'gone'; if (no) return no;
+  var rel = !/^https?:/i.test(w.raw), what = w.label && !/^https?:/i.test(w.label) ? w.label : slug_(w.url);
+  put_('Fixes', {
+    id: w.id, status: 'waiting', repo: p.full_name, stars: p.stargazers_count, file: w.file, line: w.line, old: w.url, neu: a.url, raw: w.raw, rawNeu: a.raw || a.url, why: a.why.join('|'), found: day_(), base: p.default_branch, label: what, hand: handMade_(p.full_name), checked: day_(),
+    title: 'Fix a broken link in ' + w.file.split('/').pop(),
+    body: 'The "' + what + '" link in ' + w.file + ' gives a 404. ' + (rel || ghFile_(w.url) ? 'The file has moved' : 'The page has moved') + ', so this points it to the new address:\n\n' + a.url + '\n\nI look for broken links with a small script, and I checked this one myself before sending it.'
+  });
+  return 'fix found';
+}
+function slug_(u) { return decode_(u.split(/[?#]/)[0].replace(/\/$/, '').split('/').pop()).slice(0, 60); }
+
+/** Pull request forms with boxes to tick are statements only you can make, so you finish those on GitHub. */
+function handMade_(repo) {
+  var hit = '';
+  ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md', 'PULL_REQUEST_TEMPLATE.md', 'docs/pull_request_template.md'].some(function (f) { var r = raw_(repo, f); if (r) hit = /[-*]\s*\[ \]/.test(r.text) ? 'It has boxes only you can tick' : ''; return !!r; });
+  return hit;
+}
