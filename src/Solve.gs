@@ -110,6 +110,7 @@ function alike_(a, b, home) {
 function saved_(url) {
   var r = get_('https://web.archive.org/cdx/search/cdx?output=json&fl=timestamp&filter=statuscode:200&filter=mimetype:text/html&limit=-1&url=' + encodeURIComponent(url)), t; if (!r || r.getResponseCode() !== 200) return null;
   try { t = JSON.parse(r.getContentText())[1][0]; } catch (e) { return null; }
+  if (t.slice(0, 8) >= day_(new Date(Date.now() - 14 * 864e5)).replace(/-/g, '')) return null; // it worked for someone in the last two weeks, so it may only be hiding from this bot
   var p = page_('https://web.archive.org/web/' + t + 'id_/' + url); if (p) p.year = t.slice(0, 4); return p;
 }
 /** Where the old address forwarded to, back when it still did. */

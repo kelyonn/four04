@@ -29,7 +29,7 @@ function world(){
    if(s==='/pulls'&&m==='post'){if(W.forbidPr)return J({},403);W.prs.push({...body,to:r[1]});return J({html_url:`https://github.com/${r[1]}/pull/7`},201)}
    if(s.startsWith('/pulls/'))return J(W.pr||{state:'open'});if(s==='/pulls')return J(W.list||[]);
    return J({},404)}
-  if(u.host==='web.archive.org'){if(u.pathname.startsWith('/cdx')){const t=u.searchParams.get('url'),is3=/30\[/.test(u.search)||u.searchParams.getAll('filter').some(f=>f.startsWith('statuscode:30'));const hit=is3?W.moved[t]:W.saved[t];return J(hit?[['timestamp'],['20240301000000']]:[['timestamp']])}
+  if(u.host==='web.archive.org'){if(u.pathname.startsWith('/cdx')){const t=u.searchParams.get('url'),is3=/30\[/.test(u.search)||u.searchParams.getAll('filter').some(f=>f.startsWith('statuscode:30'));const hit=is3?W.moved[t]:W.saved[t];return J(hit?[['timestamp'],[W.savedAt||'20240301000000']]:[['timestamp']])}
    const x=url.match(/id_\/(.*)$/)[1];if(W.moved[x]&&o.followRedirects===false)return{code:302,headers:{Location:'https://web.archive.org/web/20240301000000id_/'+W.moved[x]}};return W.saved[x]||{code:404}}
   if(u.host==='fcm.googleapis.com'){W.push=(W.push||[]);W.push.push(o);return{code:W.pushCode||201}}
   const x=W.web[url];if(x)return typeof x==='string'?{code:301,headers:{Location:x}}:x;if(/^https:\/\/nowhere\./.test(url))return{throw:'DNS error: '+url};if(/^https:\/\/slow\./.test(url))return{throw:'Timeout: '+url};if(/^https:\/\/blocked\./.test(url))return{code:403};if(/^https:\/\/broken\./.test(url))return{code:500};return{code:404,headers:{'Content-Type':'text/html'},body:'<title>404</title>'}};
@@ -50,6 +50,8 @@ const docs=W=>{// a docs site that moved one page
  T('code in link words',x('[`tool`](https://t.io/a)').length===1);
  for(const [t,w] of[['You must sign our CLA before we merge','signed agreement'],['All commits need Signed-off-by','signed statement'],['Please do not submit PRs that only fix typos','small fixes'],['We do not accept AI-generated pull requests','automated'],['Automated PRs will be closed','automated'],['Please open an issue first before you send a pull request','issue first']])T('rule: '+t,c.rules_(t).includes(w));
  T('friendly rules pass',c.rules_('Fork the repo, make a branch and open a pull request. Documentation fixes are very welcome!')==='');
+ T('link inside a link: left alone',x('[a]([https://a.io](https://b.io/x))').every(r=>r==='https://b.io/x'));
+ T('GitHub pages that hide from visitors are never judged',['https://github.com/a/b/stargazers','https://github.com/a/b/issues/new','https://github.com/orgs/a/discussions'].every(c.unsure_)&&!['https://github.com/a/b','https://github.com/a/b/','https://github.com/a/b#x','https://github.com/a/b/blob/main/x.md','https://github.com/a','https://docs.site.io/a/b/c'].some(c.unsure_));
  T('relative path',c.rel_('docs/a/README.md','docs/b/x y.md')==='../b/x%20y.md'&&c.rel_('README.md','docs/x.md')==='docs/x.md');T('climbing out of the repo',c.join_('docs','../../x')==='')}
 // ---------- a moved website page, start to finish ----------
 {const W=world(),c=W.c,D=docs(W),md=`# Lib\r\n\r\nSee [the install guide](${D}/old/installation#macos), again [here](${D}/old/installation#macos) and [longer](${D}/old/installation#macos-2).\r\nAlso [x](https://nowhere.zz/a) [y](https://blocked.io/a) [z](https://slow.io/a) [q](https://broken.io/a) ünï\r\n`;
@@ -70,6 +72,7 @@ const docs=W=>{// a docs site that moved one page
 {const run=(name,edit,want=0)=>{const W=world(),D=docs(W);W.repo('acme/lib',{'README.md':`[the install guide](${D}/old/installation)`});edit(W,D);W.c.setup();W.c.look();nights(W.c,3);T(name+' -> '+W.c.rows_('Watch').map(x=>x.state),W.c.fixes_('waiting').length===want);return W};
  run('control',()=>{},1);
  run('no saved copy',W=>{W.saved={}});
+ run('worked for someone last week',W=>{W.savedAt='20270108000000'});
  run('different text and title',(W,D)=>{W.web[D+'/guide/install-tool']=html('Setup | Site Docs','Setup',words(77,400))});
  run('only the title matches',(W,D)=>{W.web[D+'/guide/install-tool']=html('Install the tool | Site Docs','Install the tool',words(77,400))});
  run('two pages fit equally',(W,D)=>{W.web[D+'/guide/other']=W.web[D+'/guide/install-tool']});

@@ -77,7 +77,7 @@ function extract_(md) {
   var out = [], seen = {}, fence = null;
   var add = function (raw, label, line) {
     raw = raw.replace(/&amp;/g, '&').trim(); if (!raw || seen[raw] || /[\s<>{}$|\\^`"]/.test(raw)) return;
-    if (/^(#|mailto:|tel:|data:|ftp:|javascript:|\/\/)/i.test(raw)) return;
+    if (/^(#|mailto:|tel:|data:|ftp:|javascript:|\/\/)/i.test(raw) || /^\[|\]\(/.test(raw)) return; // a link inside a link is a typo, not a dead page
     seen[raw] = 1; out.push({ raw: raw, label: (label || '').replace(/!?\[|\]|[*_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60), line: line });
   };
   md.split('\n').forEach(function (l, i) {
@@ -95,11 +95,14 @@ function extract_(md) {
 
 var SKIP = /^https?:\/\/(localhost|127\.|0\.0\.|10\.|192\.168\.|\[|[^\/]*\.(local|test|example|invalid|internal)\b|(www\.)?example\.(com|org|net)|img\.shields\.io|badge|(www\.)?(linkedin|twitter|x|facebook|instagram|reddit|medium|tiktok|researchgate|npmjs)\.com|t\.me|discord\.|[^\/]*slack\.com|doi\.org|(dl\.)?acm\.org|web\.archive\.org|archive\.(is|ph|today))/i;
 
+/** GitHub answers 404 on many of its own pages when nobody is signed in, so only a project's front page and its files can be judged. */
+function unsure_(u) { return SKIP.test(u) || /^https?:\/\/(www\.)?github\.com\/[^\/?#]+\/[^\/?#]+\/(?!(blob|tree)\/)[^?#]/i.test(u) || /^https?:\/\/(www\.)?github\.com\/(orgs|sponsors|settings|notifications|login|new|search|marketplace|apps|users|codespaces)\b/i.test(u); }
+
 /** Which of these links are dead right now. Anything unclear (blocked, slow, server error) is not dead. */
 function dead_(p, doc, links) {
   var out = [], base = doc.path.split('/').slice(0, -1).join('/'), tree = null, web = [], files = [];
   links.forEach(function (l) {
-    if (/^https?:\/\//i.test(l.raw)) { if (!SKIP.test(l.raw)) web.push(l); }
+    if (/^https?:\/\//i.test(l.raw)) { if (!unsure_(l.raw)) web.push(l); }
     else if (!/^[a-z][a-z0-9+.-]*:/i.test(l.raw)) { var path = join_(base, l.raw.split(/[?#]/)[0]); if (path) files.push([l, path]); }
   });
   if (files.length) tree = tree_(p.full_name, p.default_branch);
@@ -148,6 +151,7 @@ function chase() {
   for (var i = 0; i < list.length && !over(); i++) {
     var w = list[i];
     try {
+      if (/^https?:/i.test(w.raw) ? unsure_(w.raw) : /^\[|\]\(/.test(w.raw)) { w.state = 'cannot tell'; put_('Watch', w); continue; }
       var still = isDead_(w);
       if (!still) w.state = 'answers again';
       else if ((w.days = Number(w.days) + 1) >= CAP.days) {
